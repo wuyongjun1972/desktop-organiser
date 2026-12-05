@@ -1,0 +1,2670 @@
+<!DOCTYPE html>
+<!--
+  index.html — desktop-organiser dashboard
+  Single-page app served by server.py at http://localhost:8765
+
+  Architecture:
+    - All CSS in <style> (CSS custom properties for theming)
+    - All JS in <script> at the bottom
+    - Fetches /scan from the local Python server for file metadata
+    - Tags stored in localStorage (never touches the filesystem)
+    - No external dependencies — works fully offline
+
+  Tabs:
+    1. By Category — grouped file counts and expandable lists
+    2. All Files   — sortable, filterable flat table
+    3. Decisions   — tagged files grouped by decision, with CSV export
+
+  Theme:
+    - Follows macOS prefers-color-scheme by default
+    - Manual override stored in localStorage key 'theme'
+    - Toggle button cycles: system → light → dark → system
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Desktop Organiser</title>
+  <style>
+    /* =========================================================
+       CSS Custom Properties — Theme Variables
+       All colours are defined here and referenced throughout.
+       Light/dark variants are applied via [data-theme] on <html>.
+       When no data-theme is set, CSS falls back to the OS setting
+       via the prefers-color-scheme media query.
+       ========================================================= */
+
+    /* Light theme colours */
+    :root {
+      --bg:            #f5f5f7;
+      --surface:       #ffffff;
+      --surface-2:     #f0f0f3;
+      --text:          #1d1d1f;
+      --text-muted:    #6e6e73;
+      --accent:        #0071e3;
+      --accent-hover:  #0077ed;
+      --border:        #d2d2d7;
+      --shadow:        rgba(0,0,0,0.08);
+
+      /* Flag colours — light mode */
+      --flag-large-bg:     #fff1f1;
+      --flag-large-text:   #c0392b;
+      --flag-large-border: #f5c6c6;
+      --flag-old-bg:       #fffbeb;
+      --flag-old-text:     #b7791f;
+      --flag-old-border:   #fde68a;
+      --flag-dup-bg:       #eff6ff;
+      --flag-dup-text:     #1d4ed8;
+      --flag-dup-border:   #bfdbfe;
+
+      /* Row tint for flagged rows */
+      --row-large-tint:  rgba(255, 80, 80, 0.04);
+      --row-old-tint:    rgba(255, 180, 50, 0.06);
+      --row-dup-tint:    rgba(30, 100, 255, 0.04);
+
+      /* Tag colours */
+      --tag-keep-bg:    #f0fdf4;
+      --tag-keep-text:  #166534;
+      --tag-del-bg:     #fff1f2;
+      --tag-del-text:   #9f1239;
+      --tag-move-bg:    #eff6ff;
+      --tag-move-text:  #1e40af;
+    }
+
+    /* Dark theme colours */
+    :root[data-theme="dark"] {
+      --bg:            #1c1c1e;
+      --surface:       #2c2c2e;
+      --surface-2:     #3a3a3c;
+      --text:          #f5f5f7;
+      --text-muted:    #98989d;
+      --accent:        #2997ff;
+      --accent-hover:  #3aa4ff;
+      --border:        #48484a;
+      --shadow:        rgba(0,0,0,0.3);
+
+      --flag-large-bg:     #3a1a1a;
+      --flag-large-text:   #ff6b6b;
+      --flag-large-border: #5a2020;
+      --flag-old-bg:       #3a2e0a;
+      --flag-old-text:     #fbbf24;
+      --flag-old-border:   #5a4810;
+      --flag-dup-bg:       #0d1b3e;
+      --flag-dup-text:     #60a5fa;
+      --flag-dup-border:   #1e3a6e;
+
+      --row-large-tint:  rgba(255, 80, 80, 0.07);
+      --row-old-tint:    rgba(255, 180, 50, 0.07);
+      --row-dup-tint:    rgba(60, 130, 255, 0.07);
+
+      --tag-keep-bg:    #052e16;
+      --tag-keep-text:  #86efac;
+      --tag-del-bg:     #2d0a12;
+      --tag-del-text:   #fca5a5;
+      --tag-move-bg:    #0d1b3e;
+      --tag-move-text:  #93c5fd;
+    }
+
+    /* When no manual override is set, follow the OS */
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme]) {
+        --bg:            #1c1c1e;
+        --surface:       #2c2c2e;
+        --surface-2:     #3a3a3c;
+        --text:          #f5f5f7;
+        --text-muted:    #98989d;
+        --accent:        #2997ff;
+        --accent-hover:  #3aa4ff;
+        --border:        #48484a;
+        --shadow:        rgba(0,0,0,0.3);
+
+        --flag-large-bg:     #3a1a1a;
+        --flag-large-text:   #ff6b6b;
+        --flag-large-border: #5a2020;
+        --flag-old-bg:       #3a2e0a;
+        --flag-old-text:     #fbbf24;
+        --flag-old-border:   #5a4810;
+        --flag-dup-bg:       #0d1b3e;
+        --flag-dup-text:     #60a5fa;
+        --flag-dup-border:   #1e3a6e;
+
+        --row-large-tint:  rgba(255, 80, 80, 0.07);
+        --row-old-tint:    rgba(255, 180, 50, 0.07);
+        --row-dup-tint:    rgba(60, 130, 255, 0.07);
+
+        --tag-keep-bg:    #052e16;
+        --tag-keep-text:  #86efac;
+        --tag-del-bg:     #2d0a12;
+        --tag-del-text:   #fca5a5;
+        --tag-move-bg:    #0d1b3e;
+        --tag-move-text:  #93c5fd;
+      }
+    }
+
+    /* =========================================================
+       Reset & Base
+       ========================================================= */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html { font-size: 15px; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    button {
+      cursor: pointer;
+      border: none;
+      background: none;
+      font: inherit;
+      color: inherit;
+    }
+
+    /* =========================================================
+       Layout
+       ========================================================= */
+    .app-header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 1.5rem;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      box-shadow: 0 1px 4px var(--shadow);
+    }
+
+    .header-top {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      padding: 0.75rem 0;
+    }
+
+    .header-top h1 {
+      font-size: 1.1rem;
+      font-weight: 600;
+      flex: 1;
+    }
+
+    .header-top h1 span { color: var(--text-muted); font-weight: 400; }
+
+    /* Stats bar */
+    .stats-bar {
+      display: flex;
+      gap: 1.5rem;
+      padding: 0.5rem 0 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .stat {
+      display: flex;
+      flex-direction: column;
+      gap: 0.1rem;
+    }
+
+    .stat-value {
+      font-size: 1.1rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .stat-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+    }
+
+    /* Tab navigation */
+    .tab-nav {
+      display: flex;
+      gap: 0;
+      border-bottom: 1px solid var(--border);
+      margin: 0 -1.5rem;
+      padding: 0 1.5rem;
+    }
+
+    .tab-btn {
+      padding: 0.65rem 1.1rem;
+      font-size: 0.9rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+      transition: color 0.15s, border-color 0.15s;
+      white-space: nowrap;
+    }
+
+    .tab-btn:hover { color: var(--text); }
+
+    .tab-btn.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+
+    /* Main content area */
+    .tab-content { padding: 1.5rem; max-width: 1400px; margin: 0 auto; }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* =========================================================
+       Header Buttons
+       ========================================================= */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.45rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 500;
+      transition: background 0.15s, color 0.15s;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .btn-secondary:hover { background: var(--border); }
+
+    /* Theme toggle button */
+    .btn-theme {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.45rem 0.7rem;
+      font-size: 1rem;
+      line-height: 1;
+    }
+
+    .btn-theme:hover { background: var(--border); }
+
+    /* =========================================================
+       Loading / Error States
+       ========================================================= */
+    .loading-state, .error-state {
+      text-align: center;
+      padding: 4rem 2rem;
+      color: var(--text-muted);
+    }
+
+    .loading-state .spinner {
+      width: 36px; height: 36px;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      margin: 0 auto 1rem;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .error-state .error-icon { font-size: 2rem; margin-bottom: 0.5rem; }
+    .error-state h3 { color: var(--text); margin-bottom: 0.5rem; }
+    .error-state code {
+      background: var(--surface-2);
+      padding: 0.15rem 0.4rem;
+      border-radius: 4px;
+      font-family: "SF Mono", Menlo, Monaco, monospace;
+      font-size: 0.85em;
+    }
+
+    /* =========================================================
+       Flags / Badges
+       ========================================================= */
+
+    /* Flag thresholds are defined as JS constants — see top of <script>.
+       These CSS classes just handle the visual styling. */
+
+    .badges { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 20px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      border: 1px solid;
+      white-space: nowrap;
+    }
+
+    .badge-large {
+      background: var(--flag-large-bg);
+      color: var(--flag-large-text);
+      border-color: var(--flag-large-border);
+    }
+
+    .badge-old {
+      background: var(--flag-old-bg);
+      color: var(--flag-old-text);
+      border-color: var(--flag-old-border);
+    }
+
+    .badge-duplicate {
+      background: var(--flag-dup-bg);
+      color: var(--flag-dup-text);
+      border-color: var(--flag-dup-border);
+    }
+
+    /* Row tints for flagged rows (applied to <tr> elements) */
+    tr.has-large { background: var(--row-large-tint) !important; }
+    tr.has-old   { background: var(--row-old-tint)   !important; }
+    tr.has-dup   { background: var(--row-dup-tint)   !important; }
+
+    /* =========================================================
+       Legend
+       ========================================================= */
+    .legend {
+      display: flex;
+      gap: 1rem;
+      flex-wrap: wrap;
+      align-items: center;
+      padding: 0.6rem 0.9rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 1rem;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .legend-label {
+      font-weight: 600;
+      color: var(--text-muted);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .legend-item { display: flex; align-items: center; gap: 0.4rem; }
+
+    /* =========================================================
+       Category Cards (By Category tab)
+       ========================================================= */
+    .category-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      gap: 1rem;
+    }
+
+    .category-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 1px 3px var(--shadow);
+    }
+
+    .category-header {
+      display: flex;
+      align-items: center;
+      gap: 0.8rem;
+      padding: 1rem 1.2rem;
+      cursor: pointer;
+      user-select: none;
+      transition: background 0.15s;
+    }
+
+    .category-header:hover { background: var(--surface-2); }
+
+    .category-icon { font-size: 1.6rem; line-height: 1; flex-shrink: 0; }
+
+    .category-info { flex: 1; }
+
+    .category-name {
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+
+    .category-meta {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .category-toggle {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      transition: transform 0.2s;
+    }
+
+    .category-card.expanded .category-toggle { transform: rotate(180deg); }
+
+    /* Expanded file list within a category card */
+    .category-files {
+      display: none;
+      border-top: 1px solid var(--border);
+      max-height: 400px;
+      overflow-y: auto;
+    }
+
+    .category-card.expanded .category-files { display: block; }
+
+    .category-file-row {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      gap: 0.5rem 1rem;
+      align-items: center;
+      padding: 0.55rem 1.2rem;
+      font-size: 0.82rem;
+      border-bottom: 1px solid var(--border);
+      transition: background 0.1s;
+    }
+
+    .category-file-row:last-child { border-bottom: none; }
+    .category-file-row:hover { background: var(--surface-2); }
+
+    .file-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 500;
+    }
+
+    .file-size { color: var(--text-muted); white-space: nowrap; text-align: right; }
+    .file-source {
+      font-size: 0.72rem;
+      padding: 0.1rem 0.45rem;
+      border-radius: 10px;
+      background: var(--surface-2);
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    /* Tag dropdown in file rows */
+    .tag-select {
+      font-size: 0.78rem;
+      padding: 0.15rem 0.4rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      max-width: 130px;
+    }
+
+    .tag-select[data-tag="keep"]   { background: var(--tag-keep-bg);  color: var(--tag-keep-text);  border-color: var(--tag-keep-text); }
+    .tag-select[data-tag="delete"] { background: var(--tag-del-bg);   color: var(--tag-del-text);   border-color: var(--tag-del-text);  }
+    .tag-select[data-tag="move"]   { background: var(--tag-move-bg);  color: var(--tag-move-text);  border-color: var(--tag-move-text); }
+
+    /* =========================================================
+       All Files Table
+       ========================================================= */
+    .filter-bar {
+      display: flex;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-bottom: 1rem;
+      align-items: center;
+    }
+
+    .filter-bar select,
+    .filter-bar input {
+      padding: 0.45rem 0.75rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.85rem;
+    }
+
+    .filter-bar input[type="search"] { flex: 1; min-width: 180px; }
+
+    .filter-bar select:focus,
+    .filter-bar input:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: -1px;
+    }
+
+    .filter-count {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin-left: auto;
+    }
+
+    /* Table */
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 1px 3px var(--shadow);
+    }
+
+    .files-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.83rem;
+    }
+
+    .files-table thead {
+      background: var(--surface-2);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+
+    .files-table th {
+      padding: 0.65rem 0.9rem;
+      text-align: left;
+      font-weight: 600;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+      cursor: pointer;
+      user-select: none;
+      transition: color 0.15s;
+    }
+
+    .files-table th:hover { color: var(--text); }
+    .files-table th.sort-asc::after  { content: " ▲"; color: var(--accent); }
+    .files-table th.sort-desc::after { content: " ▼"; color: var(--accent); }
+    .files-table th.no-sort { cursor: default; }
+
+    .files-table td {
+      padding: 0.55rem 0.9rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+      max-width: 260px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .files-table tr:last-child td { border-bottom: none; }
+    .files-table tbody tr:hover { background: var(--surface-2); }
+
+    .cell-name { font-weight: 500; }
+    .cell-muted { color: var(--text-muted); }
+    .cell-path {
+      font-family: "SF Mono", Menlo, Monaco, monospace;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      max-width: 200px;
+    }
+
+    .empty-state {
+      padding: 3rem;
+      text-align: center;
+      color: var(--text-muted);
+    }
+
+    /* =========================================================
+       Decisions Tab
+       ========================================================= */
+    .decisions-notice {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.75rem;
+      padding: 0.9rem 1.1rem;
+      background: var(--flag-dup-bg);
+      border: 1px solid var(--flag-dup-border);
+      border-radius: 10px;
+      margin-bottom: 1.25rem;
+      font-size: 0.87rem;
+      color: var(--flag-dup-text);
+    }
+
+    .decisions-notice strong { display: block; margin-bottom: 0.2rem; }
+
+    .decisions-actions {
+      display: flex;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .decisions-empty {
+      text-align: center;
+      padding: 3rem;
+      color: var(--text-muted);
+    }
+
+    .decisions-empty .empty-icon { font-size: 2rem; margin-bottom: 0.5rem; }
+
+    .decision-group { margin-bottom: 1.5rem; }
+
+    .decision-group-header {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      padding: 0.5rem 0;
+      margin-bottom: 0.5rem;
+      border-bottom: 2px solid var(--border);
+    }
+
+    .decision-group-header h3 { font-size: 1rem; font-weight: 600; }
+
+    .decision-count {
+      font-size: 0.8rem;
+      padding: 0.15rem 0.55rem;
+      border-radius: 20px;
+      background: var(--surface-2);
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    /* =========================================================
+       Utility
+       ========================================================= */
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .visually-hidden {
+      position: absolute;
+      width: 1px; height: 1px;
+      overflow: hidden;
+      clip: rect(0,0,0,0);
+      white-space: nowrap;
+    }
+
+    /* =========================================================
+       Multi-select — Bulk Action Toolbar
+       Appears above the table whenever ≥1 row is checked.
+       ========================================================= */
+
+    /* Checkbox column — narrow, centred */
+    .files-table th.col-check,
+    .files-table td.col-check {
+      width: 36px;
+      text-align: center;
+      padding-left: 0.6rem;
+      padding-right: 0.3rem;
+      cursor: default;
+    }
+
+    /* Style the native checkboxes to match the theme */
+    .files-table input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    /* Highlighted selected rows */
+    .files-table tr.row-selected {
+      background: color-mix(in srgb, var(--accent) 10%, transparent) !important;
+      outline: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+      outline-offset: -1px;
+    }
+
+    /* Bulk action toolbar — slides in above the table when rows are selected */
+    .bulk-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.6rem 1rem;
+      background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+      border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+      border-radius: 10px;
+      margin-bottom: 0.75rem;
+      font-size: 0.85rem;
+      animation: slideDown 0.15s ease;
+    }
+
+    @keyframes slideDown {
+      from { opacity: 0; transform: translateY(-6px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    .bulk-toolbar.hidden { display: none; }
+
+    .bulk-count {
+      font-weight: 600;
+      color: var(--accent);
+      white-space: nowrap;
+    }
+
+    .bulk-label {
+      color: var(--text-muted);
+      font-size: 0.82rem;
+    }
+
+    .bulk-tag-select {
+      padding: 0.35rem 0.7rem;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+
+    .bulk-tag-select:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: -1px;
+    }
+
+    .btn-bulk-apply {
+      background: var(--accent);
+      color: #fff;
+      padding: 0.35rem 0.85rem;
+      border-radius: 7px;
+      font-size: 0.85rem;
+      font-weight: 500;
+      transition: background 0.15s;
+    }
+
+    .btn-bulk-apply:hover { background: var(--accent-hover); }
+
+    .btn-bulk-clear {
+      background: transparent;
+      color: var(--text-muted);
+      padding: 0.35rem 0.6rem;
+      border-radius: 7px;
+      font-size: 0.82rem;
+      border: 1px solid var(--border);
+      transition: color 0.15s, border-color 0.15s;
+    }
+
+    .btn-bulk-clear:hover { color: var(--text); border-color: var(--text-muted); }
+
+    /* =========================================================
+       Scroll Navigation — Floating Buttons
+       Fixed in the bottom-right corner.
+       ========================================================= */
+    .scroll-nav {
+      position: fixed;
+      bottom: 1.5rem;
+      right: 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+      z-index: 200;
+    }
+
+    .scroll-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      box-shadow: 0 2px 8px var(--shadow);
+      font-size: 1rem;
+      line-height: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      transition: background 0.15s, color 0.15s, transform 0.1s, box-shadow 0.15s;
+      cursor: pointer;
+    }
+
+    .scroll-btn:hover {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+      box-shadow: 0 3px 12px rgba(0,113,227,0.3);
+      transform: scale(1.08);
+    }
+
+    .scroll-btn:active { transform: scale(0.96); }
+
+    /* Fade the scroll-to-top button in/out based on scroll position */
+    .scroll-btn.scroll-top {
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s, background 0.15s, color 0.15s, transform 0.1s;
+    }
+
+    .scroll-btn.scroll-top.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    /* =========================================================
+       Confirmation Modal — Delete Files
+       A full-screen overlay with a centred card listing files
+       to be deleted and requiring explicit typed confirmation.
+       ========================================================= */
+
+    /* Overlay — covers the full viewport, blurs the background */
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(3px);
+      -webkit-backdrop-filter: blur(3px);
+      z-index: 1000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      animation: fadeInOverlay 0.15s ease;
+    }
+
+    .modal-overlay.hidden { display: none; }
+
+    @keyframes fadeInOverlay {
+      from { opacity: 0; }
+      to   { opacity: 1; }
+    }
+
+    /* Modal card */
+    .modal-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.35);
+      width: 100%;
+      max-width: 640px;
+      max-height: 85vh;
+      display: flex;
+      flex-direction: column;
+      animation: slideUp 0.18s ease;
+      overflow: hidden;
+    }
+
+    @keyframes slideUp {
+      from { opacity: 0; transform: translateY(16px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 1.25rem 1.5rem 1rem;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .modal-header h2 {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--flag-large-text);
+      flex: 1;
+    }
+
+    .modal-close {
+      font-size: 1.1rem;
+      color: var(--text-muted);
+      padding: 0.2rem 0.5rem;
+      border-radius: 6px;
+      transition: color 0.15s, background 0.15s;
+    }
+
+    .modal-close:hover {
+      color: var(--text);
+      background: var(--surface-2);
+    }
+
+    /* Warning banner inside the modal */
+    .modal-warning {
+      margin: 1rem 1.5rem 0;
+      padding: 0.75rem 1rem;
+      background: var(--flag-large-bg);
+      border: 1px solid var(--flag-large-border);
+      border-radius: 9px;
+      font-size: 0.85rem;
+      color: var(--flag-large-text);
+      flex-shrink: 0;
+    }
+
+    .modal-warning strong { display: block; margin-bottom: 0.2rem; font-size: 0.9rem; }
+
+    /* Scrollable file list */
+    .modal-file-list {
+      flex: 1;
+      overflow-y: auto;
+      margin: 1rem 1.5rem 0;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--surface-2);
+    }
+
+    .modal-file-item {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 0.5rem 1rem;
+      align-items: center;
+      padding: 0.55rem 0.9rem;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.83rem;
+    }
+
+    .modal-file-item:last-child { border-bottom: none; }
+
+    .modal-file-name {
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .modal-file-meta {
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      white-space: nowrap;
+    }
+
+    .modal-file-path {
+      font-family: "SF Mono", Menlo, Monaco, monospace;
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      grid-column: 1 / -1;
+    }
+
+    /* Footer with total size and action buttons */
+    .modal-footer {
+      padding: 1rem 1.5rem 1.25rem;
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .modal-total {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      margin-bottom: 1rem;
+    }
+
+    .modal-total strong { color: var(--flag-large-text); }
+
+    .modal-actions {
+      display: flex;
+      gap: 0.75rem;
+      justify-content: flex-end;
+    }
+
+    .btn-danger {
+      background: var(--flag-large-text);
+      color: #fff;
+      padding: 0.5rem 1.1rem;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      transition: opacity 0.15s;
+    }
+
+    .btn-danger:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .btn-danger:not(:disabled):hover { opacity: 0.88; }
+
+    /* =========================================================
+       Results Modal — shown after deletion completes
+       ========================================================= */
+    .modal-results-list {
+      flex: 1;
+      overflow-y: auto;
+      margin: 1rem 1.5rem 0;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--surface-2);
+    }
+
+    .result-item {
+      display: grid;
+      grid-template-columns: 1.5rem 1fr auto;
+      gap: 0.3rem 0.75rem;
+      align-items: center;
+      padding: 0.55rem 0.9rem;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.83rem;
+    }
+
+    .result-item:last-child { border-bottom: none; }
+    .result-icon { text-align: center; font-size: 0.95rem; }
+    .result-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .result-size { color: var(--text-muted); white-space: nowrap; font-size: 0.78rem; }
+    .result-error {
+      grid-column: 2 / -1;
+      font-size: 0.77rem;
+      color: var(--flag-large-text);
+    }
+
+    .modal-summary {
+      padding: 0.75rem 1rem;
+      margin: 1rem 1.5rem 0;
+      border-radius: 9px;
+      font-size: 0.85rem;
+      flex-shrink: 0;
+    }
+
+    .modal-summary.all-ok {
+      background: var(--tag-keep-bg);
+      color: var(--tag-keep-text);
+      border: 1px solid currentColor;
+    }
+
+    .modal-summary.has-errors {
+      background: var(--flag-old-bg);
+      color: var(--flag-old-text);
+      border: 1px solid var(--flag-old-border);
+    }
+  </style>
+</head>
+
+<body>
+
+<!-- =========================================================
+     App Header — always visible, sticky
+     ========================================================= -->
+<header class="app-header" role="banner">
+  <div class="header-top">
+    <h1>🗂 Desktop Organiser <span>— File Inventory</span></h1>
+
+    <!-- Refresh button triggers a new /scan call -->
+    <button class="btn btn-primary" id="btn-refresh" onclick="refreshScan()">
+      ↻ Refresh Scan
+    </button>
+
+    <!-- Theme toggle: cycles system → light → dark → system -->
+    <button class="btn-theme" id="btn-theme" onclick="cycleTheme()"
+            title="Toggle light/dark theme (current: system default)">
+      🌙
+    </button>
+  </div>
+
+  <!-- Summary stats bar — populated by updateStatsBar() -->
+  <div class="stats-bar" id="stats-bar" role="status" aria-live="polite">
+    <div class="stat">
+      <span class="stat-value" id="stat-total">—</span>
+      <span class="stat-label" title="Total number of files found in Desktop and Downloads">Total Files</span>
+    </div>
+    <div class="stat">
+      <span class="stat-value" id="stat-size">—</span>
+      <span class="stat-label" title="Combined size of all scanned files">Total Size</span>
+    </div>
+    <div class="stat">
+      <span class="stat-value" id="stat-dups">—</span>
+      <span class="stat-label" title="Files flagged as exact duplicates (same content) or same name+size">Duplicates</span>
+    </div>
+    <div class="stat">
+      <span class="stat-value" id="stat-unreviewed">—</span>
+      <span class="stat-label" title="Files you have not yet tagged (Keep / Delete / Move)">Unreviewed</span>
+    </div>
+  </div>
+
+  <!-- Tab navigation -->
+  <nav class="tab-nav" role="tablist" aria-label="Dashboard tabs">
+    <button class="tab-btn active" role="tab" aria-selected="true"
+            data-tab="category" onclick="switchTab('category')">
+      🖼 By Category
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false"
+            data-tab="allfiles" onclick="switchTab('allfiles')">
+      📋 All Files
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false"
+            data-tab="decisions" onclick="switchTab('decisions')">
+      ✅ Decisions
+    </button>
+  </nav>
+</header>
+
+<!-- =========================================================
+     Main Content — Tab Panels
+     ========================================================= -->
+<main class="tab-content" role="main">
+
+  <!-- === By Category Tab === -->
+  <section class="tab-panel active" id="tab-category" role="tabpanel">
+    <div id="category-content">
+      <!-- Rendered by renderCategoryTab() -->
+    </div>
+  </section>
+
+  <!-- === All Files Tab === -->
+  <section class="tab-panel" id="tab-allfiles" role="tabpanel">
+
+    <!-- Flag Legend -->
+    <div class="legend" id="allfiles-legend" role="note" aria-label="Flag legend">
+      <span class="legend-label">Flags:</span>
+      <span class="legend-item">
+        <span class="badge badge-large">Large</span>
+        <span>over 100 MB</span>
+      </span>
+      <span class="legend-item">
+        <span class="badge badge-old">Old</span>
+        <span>not opened in 1+ year</span>
+      </span>
+      <span class="legend-item">
+        <span class="badge badge-duplicate">Duplicate</span>
+        <span>same content or same name &amp; size</span>
+      </span>
+    </div>
+
+    <!-- Bulk Action Toolbar — hidden until rows are selected -->
+    <div class="bulk-toolbar hidden" id="bulk-toolbar" role="toolbar" aria-label="Bulk tag selected files">
+      <span class="bulk-count" id="bulk-count">0 selected</span>
+      <span class="bulk-label">→ tag as</span>
+      <select class="bulk-tag-select" id="bulk-tag-select" aria-label="Bulk tag to apply">
+        <option value="" disabled selected>— choose tag —</option>
+        <option value="keep">✅ Keep</option>
+        <option value="delete">🗑 Delete</option>
+        <option value="move">📦 Move</option>
+        <option value="__remove__">✕ Remove tag</option>
+      </select>
+      <button class="btn-bulk-apply" onclick="applyBulkTag()">Apply</button>
+      <button class="btn-bulk-clear" onclick="clearSelection()">✕ Deselect all</button>
+    </div>
+
+    <!-- Filters -->
+    <div class="filter-bar">
+      <select id="filter-source" onchange="applyFilters()" aria-label="Filter by folder">
+        <option value="">All Folders</option>
+        <option value="Desktop">Desktop</option>
+        <option value="Downloads">Downloads</option>
+      </select>
+      <select id="filter-category" onchange="applyFilters()" aria-label="Filter by category">
+        <option value="">All Categories</option>
+        <option value="Images">🖼 Images</option>
+        <option value="Videos">🎬 Videos</option>
+        <option value="Documents">📄 Documents</option>
+        <option value="Archives">📦 Archives</option>
+        <option value="Apps">💾 Apps</option>
+        <option value="Scripts">📜 Scripts</option>
+        <option value="Other">📁 Other</option>
+      </select>
+      <select id="filter-flag" onchange="applyFilters()" aria-label="Filter by flag">
+        <option value="">All Files</option>
+        <option value="large">Large only</option>
+        <option value="old">Old only</option>
+        <option value="duplicate">Duplicates only</option>
+        <option value="flagged">Any flag</option>
+      </select>
+      <input type="search" id="filter-search" placeholder="Search filenames…"
+             oninput="applyFilters()" aria-label="Search by filename" />
+      <span class="filter-count" id="filter-count"></span>
+    </div>
+
+    <div id="allfiles-content">
+      <!-- Rendered by renderAllFilesTab() -->
+    </div>
+  </section>
+
+  <!-- === Decisions Tab === -->
+  <section class="tab-panel" id="tab-decisions" role="tabpanel">
+
+    <!-- Read-only notice -->
+    <div class="decisions-notice" role="note">
+      <span aria-hidden="true">ℹ️</span>
+      <div>
+        <strong>This tool does not delete or move any files.</strong>
+        Your tags are saved in this browser only. Use the exported CSV as a reference
+        list, then act on your decisions manually in Finder.
+      </div>
+    </div>
+
+    <!-- Export and clear actions -->
+    <div class="decisions-actions">
+      <button class="btn btn-primary" onclick="exportCSV()">
+        ⬇ Export CSV
+      </button>
+      <button class="btn btn-danger" id="btn-delete-tagged" onclick="deleteTaggedFiles()"
+              style="display:none" aria-label="Delete all files tagged for deletion">
+        🗑 Delete Tagged Files
+      </button>
+      <button class="btn btn-secondary" onclick="clearAllTags()">
+        ✕ Clear All Tags
+      </button>
+      <span id="decisions-tag-count" style="font-size:0.85rem; color: var(--text-muted);"></span>
+    </div>
+
+    <div id="decisions-content">
+      <!-- Rendered by renderDecisionsTab() -->
+    </div>
+  </section>
+
+</main>
+
+<!-- =========================================================
+     Confirmation Modal — shown before deleting files
+     ========================================================= -->
+<div class="modal-overlay hidden" id="delete-modal" role="dialog"
+     aria-modal="true" aria-labelledby="delete-modal-title"
+     onkeydown="handleModalKey(event)">
+  <div class="modal-card">
+    <div class="modal-header">
+      <span aria-hidden="true">🗑</span>
+      <h2 id="delete-modal-title">Permanently Delete Files</h2>
+      <button class="modal-close" onclick="closeDeleteModal()" aria-label="Cancel">✕</button>
+    </div>
+
+    <div class="modal-warning">
+      <strong>⚠ This action is irreversible.</strong>
+      The files listed below will be permanently deleted from your computer.
+      They will NOT be moved to the Trash — they will be gone immediately.
+      A log of this action will be saved to the <code>logs/</code> folder.
+    </div>
+
+    <!-- Scrollable list of files to be deleted — populated by JS -->
+    <div class="modal-file-list" id="delete-modal-file-list" role="list"
+         aria-label="Files to be deleted"></div>
+
+    <div class="modal-footer">
+      <div class="modal-total" id="delete-modal-total"></div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" onclick="closeDeleteModal()">
+          Cancel
+        </button>
+        <button class="btn btn-danger" id="delete-modal-confirm-btn"
+                onclick="confirmDelete()">
+          🗑 Delete Permanently
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- =========================================================
+     Results Modal — shown after deletion completes
+     ========================================================= -->
+<div class="modal-overlay hidden" id="results-modal" role="dialog"
+     aria-modal="true" aria-labelledby="results-modal-title"
+     onkeydown="if(event.key==='Escape')closeResultsModal()">
+  <div class="modal-card">
+    <div class="modal-header">
+      <span id="results-modal-icon" aria-hidden="true">✅</span>
+      <h2 id="results-modal-title" style="color:var(--text)">Deletion Complete</h2>
+      <button class="modal-close" onclick="closeResultsModal()" aria-label="Close">✕</button>
+    </div>
+
+    <div class="modal-summary" id="results-modal-summary"></div>
+    <div class="modal-results-list" id="results-modal-list" role="list"></div>
+
+    <div class="modal-footer">
+      <div class="modal-actions">
+        <button class="btn btn-primary" onclick="closeResultsModal()">Done</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- =========================================================
+     Floating Scroll Navigation Buttons
+     Scroll-to-top fades in after scrolling down 300px.
+     Page Up / Page Down also handled via keyboard (see JS).
+     ========================================================= -->
+<nav class="scroll-nav" aria-label="Scroll navigation">
+  <button class="scroll-btn scroll-top" id="scroll-top-btn"
+          onclick="scrollToTop()" title="Scroll to top (Home)">▲</button>
+  <button class="scroll-btn" onclick="scrollPageUp()"
+          title="Page Up (PgUp)">↑</button>
+  <button class="scroll-btn" onclick="scrollPageDown()"
+          title="Page Down (PgDn)">↓</button>
+  <button class="scroll-btn" onclick="scrollToBottom()"
+          title="Scroll to bottom (End)">▼</button>
+</nav>
+
+<!-- =========================================================
+     JavaScript
+     ========================================================= -->
+<script>
+  // =========================================================
+  // Constants — Flag Thresholds
+  // Change these values to adjust what gets flagged.
+  // =========================================================
+
+  /** Files larger than this many megabytes get the "Large" badge */
+  const FLAG_LARGE_MB = 100;
+
+  /** Files not opened for more than this many days get the "Old" badge */
+  const FLAG_OLD_DAYS = 365;
+
+  // Derived threshold in bytes and milliseconds (computed once at startup)
+  const FLAG_LARGE_BYTES = FLAG_LARGE_MB * 1024 * 1024;
+  const FLAG_OLD_MS = FLAG_OLD_DAYS * 24 * 60 * 60 * 1000;
+
+  // =========================================================
+  // State
+  // =========================================================
+
+  /** The raw scan data from the server — array of file objects */
+  window.scanData = [];
+
+  /** Sort state for the All Files table */
+  let sortColumn = 'name';
+  let sortAscending = true;
+
+  /**
+   * Set of file paths currently selected via checkboxes in the All Files table.
+   * Persists across filter/sort changes within the same session.
+   * Cleared on Refresh Scan or when the user clicks "Deselect all".
+   */
+  const selectedPaths = new Set();
+
+  // =========================================================
+  // Theme Management
+  // =========================================================
+
+  /**
+   * Apply the stored or detected theme to the <html> element.
+   * Called on page load and whenever the theme changes.
+   */
+  function applyTheme() {
+    const stored = localStorage.getItem('theme'); // 'light', 'dark', or null (system)
+    const html = document.documentElement;
+    const btn = document.getElementById('btn-theme');
+
+    if (stored === 'light') {
+      html.setAttribute('data-theme', 'light');
+      btn.textContent = '☀️';
+      btn.title = 'Theme: Light (click to switch to Dark)';
+    } else if (stored === 'dark') {
+      html.setAttribute('data-theme', 'dark');
+      btn.textContent = '🌙';
+      btn.title = 'Theme: Dark (click to reset to System)';
+    } else {
+      // No override — remove attribute and let CSS media query decide
+      html.removeAttribute('data-theme');
+      // Show the icon that matches the current OS preference
+      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      btn.textContent = prefersDark ? '🌙' : '☀️';
+      btn.title = 'Theme: System (click to switch to Light)';
+    }
+  }
+
+  /**
+   * Cycle through theme options: system → light → dark → system.
+   * Persists the choice in localStorage.
+   */
+  function cycleTheme() {
+    const stored = localStorage.getItem('theme');
+    if (!stored) {
+      localStorage.setItem('theme', 'light');
+    } else if (stored === 'light') {
+      localStorage.setItem('theme', 'dark');
+    } else {
+      // Reset to system
+      localStorage.removeItem('theme');
+    }
+    applyTheme();
+  }
+
+  // Listen for OS theme changes and update button icon when in system mode
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (!localStorage.getItem('theme')) applyTheme();
+  });
+
+  // =========================================================
+  // Tab Navigation
+  // =========================================================
+
+  /**
+   * Switch the visible tab panel and update the active tab button.
+   * @param {string} tabId - One of 'category', 'allfiles', 'decisions'
+   */
+  function switchTab(tabId) {
+    // Update tab buttons
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      const active = btn.dataset.tab === tabId;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active);
+    });
+
+    // Show the correct panel
+    document.querySelectorAll('.tab-panel').forEach(panel => {
+      panel.classList.toggle('active', panel.id === 'tab-' + tabId);
+    });
+
+    // Re-render the Decisions tab whenever it becomes active
+    // (tag counts may have changed since last render)
+    if (tabId === 'decisions') renderDecisionsTab();
+  }
+
+  // =========================================================
+  // Data Loading
+  // =========================================================
+
+  /**
+   * Show a loading spinner in the Category tab while the scan runs.
+   */
+  function showLoading() {
+    document.getElementById('category-content').innerHTML = `
+      <div class="loading-state" role="status">
+        <div class="spinner" aria-hidden="true"></div>
+        <p>Scanning files… this may take a few seconds.</p>
+      </div>`;
+    document.getElementById('allfiles-content').innerHTML = '';
+    document.getElementById('stat-total').textContent = '—';
+    document.getElementById('stat-size').textContent = '—';
+    document.getElementById('stat-dups').textContent = '—';
+    document.getElementById('stat-unreviewed').textContent = '—';
+  }
+
+  /**
+   * Show an error state when the server cannot be reached.
+   * @param {string} message - Error detail to display.
+   */
+  function showError(message) {
+    const html = `
+      <div class="error-state" role="alert">
+        <div class="error-icon">⚠️</div>
+        <h3>Could not load files</h3>
+        <p>${message}</p>
+        <p style="margin-top:1rem;">
+          Make sure the server is running:<br>
+          <code>./start.sh</code>
+        </p>
+      </div>`;
+    document.getElementById('category-content').innerHTML = html;
+  }
+
+  /**
+   * Fetch /scan from the local Python server and refresh all views.
+   * Preserves existing localStorage tags — only new file data is replaced.
+   */
+  async function refreshScan() {
+    const btn = document.getElementById('btn-refresh');
+    btn.disabled = true;
+    btn.textContent = '↻ Scanning…';
+    showLoading();
+
+    try {
+      const res = await fetch('/scan');
+      if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
+      const data = await res.json();
+      window.scanData = data;
+      selectedPaths.clear(); // reset selection when scan data changes
+      renderAll();
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '↻ Refresh Scan';
+    }
+  }
+
+  /**
+   * Re-render all three tab panels using the current window.scanData.
+   */
+  function renderAll() {
+    updateStatsBar(window.scanData);
+    renderCategoryTab(window.scanData);
+    renderAllFilesTab(window.scanData);
+    renderDecisionsTab();
+  }
+
+  // =========================================================
+  // Stats Bar
+  // =========================================================
+
+  /**
+   * Update the four summary stats at the top of the page.
+   * @param {Array} files - The full array of file objects from /scan.
+   */
+  function updateStatsBar(files) {
+    const totalSize = files.reduce((sum, f) => sum + f.size_bytes, 0);
+    const dupCount = files.filter(f => f.duplicate_hash || f.duplicate_name_size).length;
+
+    // Unreviewed = files without a tag in localStorage
+    const unreviewedCount = files.filter(f => !getTag(f.path)).length;
+
+    document.getElementById('stat-total').textContent = files.length.toLocaleString();
+    document.getElementById('stat-size').textContent = formatSize(totalSize);
+    document.getElementById('stat-dups').textContent = dupCount.toLocaleString();
+    document.getElementById('stat-unreviewed').textContent = unreviewedCount.toLocaleString();
+  }
+
+  // =========================================================
+  // Flags
+  // =========================================================
+
+  /**
+   * Compute the list of flag strings for a file.
+   * Uses FLAG_LARGE_BYTES and FLAG_OLD_MS constants defined at the top.
+   *
+   * @param {Object} file - File metadata object from /scan.
+   * @returns {string[]} Array of flag names: 'large', 'old', 'duplicate'
+   */
+  function getFlags(file) {
+    const flags = [];
+
+    if (file.size_bytes > FLAG_LARGE_BYTES) {
+      flags.push('large');
+    }
+
+    if (file.last_opened) {
+      const lastOpened = new Date(file.last_opened);
+      const age = Date.now() - lastOpened.getTime();
+      if (age > FLAG_OLD_MS) flags.push('old');
+    } else {
+      // No last_opened date — treat as potentially old
+      // (file may never have been opened, or metadata is unavailable)
+      // Use modified date as a proxy
+      if (file.modified) {
+        const modified = new Date(file.modified);
+        const age = Date.now() - modified.getTime();
+        if (age > FLAG_OLD_MS) flags.push('old');
+      }
+    }
+
+    if (file.duplicate_hash || file.duplicate_name_size) {
+      flags.push('duplicate');
+    }
+
+    return flags;
+  }
+
+  /**
+   * Render HTML badge chips for a list of flag strings.
+   * @param {string[]} flags - Array of flag names.
+   * @returns {string} HTML string of badge elements.
+   */
+  function renderBadges(flags) {
+    if (!flags.length) return '';
+    const labels = { large: 'Large', old: 'Old', duplicate: 'Duplicate' };
+    return flags.map(f => `<span class="badge badge-${f}">${labels[f]}</span>`).join('');
+  }
+
+  // =========================================================
+  // Tagging
+  // =========================================================
+
+  /**
+   * Get the stored tag for a file path.
+   * Tags are stored as a JSON object in localStorage key 'file-tags'.
+   *
+   * @param {string} filePath - Absolute path to the file.
+   * @returns {string|null} Tag value ('keep', 'delete', 'move') or null if untagged.
+   */
+  function getTag(filePath) {
+    try {
+      const tags = JSON.parse(localStorage.getItem('file-tags') || '{}');
+      return tags[filePath] || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Save a tag for a file path.
+   * Passing null or empty string removes the tag.
+   *
+   * @param {string} filePath - Absolute path to the file.
+   * @param {string|null} tag - Tag value to store, or null to untag.
+   */
+  function setTag(filePath, tag) {
+    try {
+      const tags = JSON.parse(localStorage.getItem('file-tags') || '{}');
+      if (tag) {
+        tags[filePath] = tag;
+      } else {
+        delete tags[filePath];
+      }
+      localStorage.setItem('file-tags', JSON.stringify(tags));
+    } catch (e) {
+      console.error('Failed to save tag:', e);
+    }
+    // Update stats bar since unreviewed count changed
+    updateStatsBar(window.scanData);
+  }
+
+  /**
+   * Clear all tags from localStorage after user confirmation.
+   */
+  function clearAllTags() {
+    if (confirm('Clear all tags? This cannot be undone.')) {
+      localStorage.removeItem('file-tags');
+      renderAll();
+    }
+  }
+
+  /**
+   * Render a tag <select> dropdown for a file row.
+   *
+   * @param {string} filePath - Absolute file path used as the key.
+   * @returns {string} HTML string for the tag selector.
+   */
+  function renderTagSelect(filePath) {
+    const tag = getTag(filePath) || '';
+    const safeId = 'tag-' + btoa(encodeURIComponent(filePath)).replace(/[^a-zA-Z0-9]/g, '_');
+    return `
+      <select class="tag-select" data-tag="${tag}" data-path="${escHtml(filePath)}"
+              id="${safeId}"
+              onchange="handleTagChange(this)"
+              aria-label="Tag this file">
+        <option value="" ${!tag ? 'selected' : ''}>— untagged</option>
+        <option value="keep"   ${tag==='keep'   ? 'selected' : ''}>✅ Keep</option>
+        <option value="delete" ${tag==='delete' ? 'selected' : ''}>🗑 Delete</option>
+        <option value="move"   ${tag==='move'   ? 'selected' : ''}>📦 Move</option>
+      </select>`;
+  }
+
+  /**
+   * Handle a tag dropdown change event.
+   * Updates localStorage and refreshes the select's visual state.
+   *
+   * @param {HTMLSelectElement} selectEl - The changed select element.
+   */
+  function handleTagChange(selectEl) {
+    const path = selectEl.dataset.path;
+    const tag = selectEl.value;
+    setTag(path, tag);
+    selectEl.dataset.tag = tag; // triggers CSS color change via attribute selector
+  }
+
+  // =========================================================
+  // By Category Tab
+  // =========================================================
+
+  /** Emoji icons for each category */
+  const CATEGORY_ICONS = {
+    Images: '🖼', Videos: '🎬', Documents: '📄',
+    Archives: '📦', Apps: '💾', Scripts: '📜', Other: '📁'
+  };
+
+  /**
+   * Group an array of files by their category field.
+   *
+   * @param {Array} files - File objects from /scan.
+   * @returns {Object} Map of category name → array of file objects.
+   */
+  function groupByCategory(files) {
+    const groups = {};
+    for (const file of files) {
+      const cat = file.category || 'Other';
+      if (!groups[cat]) groups[cat] = [];
+      groups[cat].push(file);
+    }
+    return groups;
+  }
+
+  /**
+   * Render the By Category tab into #category-content.
+   * Shows a card per category with count, total size, and an expand toggle.
+   *
+   * @param {Array} files - Full file list from /scan.
+   */
+  function renderCategoryTab(files) {
+    const container = document.getElementById('category-content');
+    if (!files.length) {
+      container.innerHTML = '<p class="empty-state">No files found.</p>';
+      return;
+    }
+
+    const groups = groupByCategory(files);
+
+    // Sort categories: populated ones first, then alphabetically
+    const categoryOrder = ['Images', 'Videos', 'Documents', 'Archives', 'Apps', 'Scripts', 'Other'];
+    const sortedCats = Object.keys(groups).sort((a, b) => {
+      const ia = categoryOrder.indexOf(a), ib = categoryOrder.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+
+    // Flag legend
+    let html = `
+      <div class="legend" role="note" aria-label="Flag legend">
+        <span class="legend-label">Flags:</span>
+        <span class="legend-item"><span class="badge badge-large">Large</span> over ${FLAG_LARGE_MB} MB</span>
+        <span class="legend-item"><span class="badge badge-old">Old</span> not opened in ${FLAG_OLD_DAYS}+ days</span>
+        <span class="legend-item"><span class="badge badge-duplicate">Duplicate</span> same content or name &amp; size</span>
+      </div>
+      <div class="category-grid">`;
+
+    for (const cat of sortedCats) {
+      const catFiles = groups[cat];
+      const totalSize = catFiles.reduce((s, f) => s + f.size_bytes, 0);
+      const flaggedCount = catFiles.filter(f => getFlags(f).length > 0).length;
+      const icon = CATEGORY_ICONS[cat] || '📁';
+      const cardId = 'cat-' + cat.toLowerCase().replace(/\s+/g, '-');
+
+      html += `
+        <div class="category-card" id="${cardId}">
+          <div class="category-header" onclick="toggleCategory('${cardId}')"
+               role="button" aria-expanded="false" aria-controls="${cardId}-files"
+               tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' ')toggleCategory('${cardId}')">
+            <span class="category-icon" aria-hidden="true">${icon}</span>
+            <div class="category-info">
+              <div class="category-name">${escHtml(cat)}</div>
+              <div class="category-meta">
+                ${catFiles.length.toLocaleString()} file${catFiles.length!==1?'s':''} &middot;
+                ${formatSize(totalSize)}
+                ${flaggedCount ? ` &middot; <span style="color:var(--flag-large-text)">${flaggedCount} flagged</span>` : ''}
+              </div>
+            </div>
+            <span class="category-toggle" aria-hidden="true">▼</span>
+          </div>
+          <div class="category-files" id="${cardId}-files" role="list">
+            ${renderCategoryFileList(catFiles)}
+          </div>
+        </div>`;
+    }
+
+    html += '</div>'; // .category-grid
+    container.innerHTML = html;
+  }
+
+  /**
+   * Render the file rows inside a category card.
+   *
+   * @param {Array} files - Files belonging to this category.
+   * @returns {string} HTML for the file list rows.
+   */
+  function renderCategoryFileList(files) {
+    // Sort by size descending within each category
+    const sorted = [...files].sort((a, b) => b.size_bytes - a.size_bytes);
+    return sorted.map(f => {
+      const flags = getFlags(f);
+      const badges = renderBadges(flags);
+      return `
+        <div class="category-file-row" role="listitem">
+          <div>
+            <div class="file-name" title="${escHtml(f.path)}">${escHtml(f.name)}</div>
+            ${badges ? `<div class="badges" style="margin-top:0.2rem">${badges}</div>` : ''}
+          </div>
+          <div class="file-size">${formatSize(f.size_bytes)}</div>
+          <div style="display:flex;gap:0.4rem;align-items:center">
+            <span class="file-source">${escHtml(f.source)}</span>
+            ${renderTagSelect(f.path)}
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  /**
+   * Toggle the expanded state of a category card.
+   * @param {string} cardId - The card's element ID.
+   */
+  function toggleCategory(cardId) {
+    const card = document.getElementById(cardId);
+    if (!card) return;
+    const isExpanded = card.classList.toggle('expanded');
+    const header = card.querySelector('.category-header');
+    if (header) header.setAttribute('aria-expanded', isExpanded);
+  }
+
+  // =========================================================
+  // All Files Tab
+  // =========================================================
+
+  /**
+   * Render the All Files tab — a sortable, filterable flat table.
+   * Called once after initial scan; filtering re-uses this table structure.
+   *
+   * @param {Array} files - Full file list from /scan.
+   */
+  function renderAllFilesTab(files) {
+    applyFilters(); // will render from window.scanData with current filter state
+  }
+
+  /**
+   * Read current filter/sort state, apply them to scanData, and re-render the table.
+   * Called on any filter change, sort click, or data refresh.
+   */
+  function applyFilters() {
+    const files = window.scanData;
+    if (!files.length) return;
+
+    const sourceFilter   = document.getElementById('filter-source')?.value || '';
+    const categoryFilter = document.getElementById('filter-category')?.value || '';
+    const flagFilter     = document.getElementById('filter-flag')?.value || '';
+    const searchQuery    = (document.getElementById('filter-search')?.value || '').toLowerCase();
+
+    // Filter
+    let filtered = files.filter(f => {
+      if (sourceFilter   && f.source   !== sourceFilter)   return false;
+      if (categoryFilter && f.category !== categoryFilter) return false;
+      if (searchQuery && !f.name.toLowerCase().includes(searchQuery)) return false;
+
+      if (flagFilter) {
+        const flags = getFlags(f);
+        if (flagFilter === 'large'     && !flags.includes('large'))     return false;
+        if (flagFilter === 'old'       && !flags.includes('old'))       return false;
+        if (flagFilter === 'duplicate' && !flags.includes('duplicate')) return false;
+        if (flagFilter === 'flagged'   && !flags.length)               return false;
+      }
+      return true;
+    });
+
+    // Sort
+    filtered.sort((a, b) => {
+      let va, vb;
+      switch (sortColumn) {
+        case 'name':        va = a.name.toLowerCase();       vb = b.name.toLowerCase();      break;
+        case 'category':    va = a.category || '';           vb = b.category || '';           break;
+        case 'size':        va = a.size_bytes;               vb = b.size_bytes;               break;
+        case 'modified':    va = a.modified || '';           vb = b.modified || '';           break;
+        case 'created':     va = a.created || '';            vb = b.created || '';            break;
+        case 'last_opened': va = a.last_opened || '';        vb = b.last_opened || '';        break;
+        case 'source':      va = a.source || '';             vb = b.source || '';             break;
+        default:            va = a.name.toLowerCase();       vb = b.name.toLowerCase();
+      }
+      if (va < vb) return sortAscending ? -1 : 1;
+      if (va > vb) return sortAscending ?  1 : -1;
+      return 0;
+    });
+
+    // Update count label
+    const countEl = document.getElementById('filter-count');
+    if (countEl) countEl.textContent = `${filtered.length.toLocaleString()} of ${files.length.toLocaleString()} files`;
+
+    // Render table
+    renderFilesTable(filtered);
+    updateSortHeaders();
+  }
+
+  /**
+   * Render the files table HTML into #allfiles-content.
+   * Includes a checkbox column for multi-select bulk tagging.
+   *
+   * @param {Array} files - Filtered and sorted file list.
+   */
+  function renderFilesTable(files) {
+    const container = document.getElementById('allfiles-content');
+    if (!files.length) {
+      container.innerHTML = '<div class="empty-state">No files match the current filters.</div>';
+      updateBulkToolbar();
+      return;
+    }
+
+    // How many of the currently rendered files are selected?
+    const renderedSelected = files.filter(f => selectedPaths.has(f.path)).length;
+    const allChecked = renderedSelected === files.length && files.length > 0;
+    const someChecked = renderedSelected > 0 && !allChecked;
+
+    const cols = [
+      { key: 'check',       label: '',             noSort: true,  checkCol: true },
+      { key: 'name',        label: 'Name' },
+      { key: 'category',    label: 'Category' },
+      { key: 'size',        label: 'Size' },
+      { key: 'modified',    label: 'Modified' },
+      { key: 'created',     label: 'Created' },
+      { key: 'last_opened', label: 'Last Opened' },
+      { key: 'source',      label: 'Source' },
+      { key: 'flags',       label: 'Flags',        noSort: true },
+      { key: 'tag',         label: 'Tag',          noSort: true },
+    ];
+
+    // Select-all checkbox in the header (indeterminate when partial)
+    const selectAllId = 'chk-select-all';
+    const thead = cols.map(c => {
+      if (c.checkCol) {
+        return `<th class="col-check no-sort">
+          <input type="checkbox" id="${selectAllId}"
+                 ${allChecked ? 'checked' : ''}
+                 aria-label="Select all visible files"
+                 onchange="toggleSelectAll(this, ${JSON.stringify(files.map(f => f.path))})">
+        </th>`;
+      }
+      if (c.noSort) return `<th class="no-sort">${c.label}</th>`;
+      return `<th data-col="${c.key}" onclick="sortBy('${c.key}')">${c.label}</th>`;
+    }).join('');
+
+    const tbody = files.map(f => {
+      const flags = getFlags(f);
+      const isSelected = selectedPaths.has(f.path);
+      const flagClass = flags.includes('large') ? 'has-large'
+                      : flags.includes('old')   ? 'has-old'
+                      : flags.includes('duplicate') ? 'has-dup' : '';
+      const rowClass = [flagClass, isSelected ? 'row-selected' : ''].filter(Boolean).join(' ');
+      const safePathAttr = escHtml(f.path);
+      return `
+        <tr class="${rowClass}" data-path="${safePathAttr}">
+          <td class="col-check">
+            <input type="checkbox" ${isSelected ? 'checked' : ''}
+                   data-path="${safePathAttr}"
+                   aria-label="Select ${escHtml(f.name)}"
+                   onchange="toggleRowSelect(this)">
+          </td>
+          <td class="cell-name" title="${safePathAttr}">${escHtml(f.name)}</td>
+          <td class="cell-muted">${CATEGORY_ICONS[f.category] || '📁'} ${escHtml(f.category || 'Other')}</td>
+          <td class="cell-muted" style="text-align:right">${formatSize(f.size_bytes)}</td>
+          <td class="cell-muted">${formatDate(f.modified)}</td>
+          <td class="cell-muted">${formatDate(f.created)}</td>
+          <td class="cell-muted">${formatDate(f.last_opened)}</td>
+          <td class="cell-muted">${escHtml(f.source)}</td>
+          <td><div class="badges">${renderBadges(flags)}</div></td>
+          <td>${renderTagSelect(f.path)}</td>
+        </tr>`;
+    }).join('');
+
+    container.innerHTML = `
+      <div class="table-wrap">
+        <table class="files-table" role="grid" aria-multiselectable="true">
+          <thead><tr>${thead}</tr></thead>
+          <tbody>${tbody}</tbody>
+        </table>
+      </div>`;
+
+    // Restore indeterminate state on the select-all checkbox
+    const selectAllEl = document.getElementById(selectAllId);
+    if (selectAllEl) selectAllEl.indeterminate = someChecked;
+
+    updateBulkToolbar();
+    updateSortHeaders();
+  }
+
+  // =========================================================
+  // Multi-select — Selection Management
+  // =========================================================
+
+  /**
+   * Toggle selection of a single row checkbox.
+   * Updates selectedPaths and refreshes the bulk toolbar.
+   *
+   * @param {HTMLInputElement} checkbox - The checkbox that changed.
+   */
+  function toggleRowSelect(checkbox) {
+    const path = checkbox.dataset.path;
+    if (checkbox.checked) {
+      selectedPaths.add(path);
+    } else {
+      selectedPaths.delete(path);
+    }
+    // Toggle row highlight directly without re-rendering the whole table
+    const row = checkbox.closest('tr');
+    if (row) row.classList.toggle('row-selected', checkbox.checked);
+
+    updateBulkToolbar();
+    updateSelectAllCheckbox();
+  }
+
+  /**
+   * Toggle all visible rows on or off.
+   * Driven by the header select-all checkbox.
+   *
+   * @param {HTMLInputElement} headerCheckbox - The select-all checkbox.
+   * @param {string[]} paths - File paths of all currently rendered rows.
+   */
+  function toggleSelectAll(headerCheckbox, paths) {
+    const checked = headerCheckbox.checked;
+    paths.forEach(p => {
+      if (checked) selectedPaths.add(p);
+      else selectedPaths.delete(p);
+    });
+
+    // Update all individual row checkboxes and row highlight without re-render
+    document.querySelectorAll('.files-table tbody input[type="checkbox"]').forEach(cb => {
+      cb.checked = checked;
+      const row = cb.closest('tr');
+      if (row) row.classList.toggle('row-selected', checked);
+    });
+
+    updateBulkToolbar();
+  }
+
+  /**
+   * Sync the select-all header checkbox state with the current selection.
+   * Sets it to checked, unchecked, or indeterminate as appropriate.
+   */
+  function updateSelectAllCheckbox() {
+    const allCbs = Array.from(document.querySelectorAll('.files-table tbody input[type="checkbox"]'));
+    if (!allCbs.length) return;
+    const checkedCount = allCbs.filter(cb => cb.checked).length;
+    const headerCb = document.getElementById('chk-select-all');
+    if (!headerCb) return;
+    headerCb.checked = checkedCount === allCbs.length;
+    headerCb.indeterminate = checkedCount > 0 && checkedCount < allCbs.length;
+  }
+
+  /**
+   * Show or hide the bulk toolbar based on how many rows are selected.
+   * Updates the selection count badge.
+   */
+  function updateBulkToolbar() {
+    const toolbar = document.getElementById('bulk-toolbar');
+    const countEl = document.getElementById('bulk-count');
+    if (!toolbar) return;
+
+    const n = selectedPaths.size;
+    toolbar.classList.toggle('hidden', n === 0);
+    if (countEl) countEl.textContent = `${n} file${n !== 1 ? 's' : ''} selected`;
+  }
+
+  /**
+   * Apply the chosen bulk tag to all selected files.
+   * Choosing "Remove tag" (value '__remove__') untags all selected files.
+   */
+  function applyBulkTag() {
+    const select = document.getElementById('bulk-tag-select');
+    if (!select || !select.value) return; // placeholder selected — nothing to do
+
+    // '__remove__' is the sentinel for "untag"
+    const tag = select.value === '__remove__' ? null : select.value;
+
+    // Apply tag to every selected path
+    selectedPaths.forEach(path => setTag(path, tag));
+
+    // Re-render table to reflect updated tag dropdowns
+    applyFilters();
+
+    // Reset the bulk select dropdown back to placeholder
+    select.value = '';
+  }
+
+  /**
+   * Deselect all rows and hide the bulk toolbar.
+   */
+  function clearSelection() {
+    selectedPaths.clear();
+    applyFilters(); // re-render to remove row-selected highlights
+  }
+
+  /**
+   * Sort the table by a column. Toggles ascending/descending if same column.
+   * @param {string} col - Column key to sort by.
+   */
+  function sortBy(col) {
+    if (sortColumn === col) {
+      sortAscending = !sortAscending;
+    } else {
+      sortColumn = col;
+      sortAscending = true;
+    }
+    applyFilters();
+  }
+
+  /**
+   * Update sort indicator classes on table header cells.
+   */
+  function updateSortHeaders() {
+    document.querySelectorAll('.files-table th[data-col]').forEach(th => {
+      th.classList.remove('sort-asc', 'sort-desc');
+      if (th.dataset.col === sortColumn) {
+        th.classList.add(sortAscending ? 'sort-asc' : 'sort-desc');
+      }
+    });
+  }
+
+  // =========================================================
+  // Decisions Tab
+  // =========================================================
+
+  /**
+   * Render the Decisions tab, showing tagged files grouped by tag.
+   * Called whenever the tab is activated or tags change.
+   */
+  function renderDecisionsTab() {
+    const container = document.getElementById('decisions-content');
+    const allFiles = window.scanData;
+
+    // Read all tags from localStorage
+    let tags = {};
+    try { tags = JSON.parse(localStorage.getItem('file-tags') || '{}'); } catch {}
+
+    // Build a quick lookup from path to file metadata
+    const fileMap = {};
+    allFiles.forEach(f => { fileMap[f.path] = f; });
+
+    // Group tagged paths by tag value
+    const groups = { keep: [], delete: [], move: [] };
+    const taggedPaths = Object.keys(tags);
+    let tagCount = 0;
+
+    for (const path of taggedPaths) {
+      const tag = tags[path];
+      if (groups[tag]) {
+        tagCount++;
+        groups[tag].push({ path, file: fileMap[path] || null });
+      }
+    }
+
+    // Update the tag count label in the actions bar
+    const countEl = document.getElementById('decisions-tag-count');
+    if (countEl) countEl.textContent = `${tagCount} file${tagCount !== 1 ? 's' : ''} tagged`;
+
+    // Show/hide Delete Files button based on files tagged for deletion
+    const deleteBtn = document.getElementById('btn-delete-tagged');
+    if (deleteBtn) {
+      deleteBtn.style.display = groups.delete && groups.delete.length > 0 ? 'inline-flex' : 'none';
+    }
+
+    if (tagCount === 0) {
+      container.innerHTML = `
+        <div class="decisions-empty">
+          <div class="empty-icon">📋</div>
+          <p>No files tagged yet.</p>
+          <p style="margin-top:0.5rem; font-size:0.85rem">
+            Go to <strong>By Category</strong> or <strong>All Files</strong>
+            and use the Tag dropdown on any file row.
+          </p>
+        </div>`;
+      return;
+    }
+
+    const groupConfig = [
+      { key: 'keep',   label: '✅ Keep',   icon: '✅' },
+      { key: 'delete', label: '🗑 Delete',  icon: '🗑' },
+      { key: 'move',   label: '📦 Move',   icon: '📦' },
+    ];
+
+    let html = '';
+    for (const { key, label } of groupConfig) {
+      const items = groups[key];
+      if (!items.length) continue;
+
+      html += `
+        <div class="decision-group">
+          <div class="decision-group-header">
+            <h3>${label}</h3>
+            <span class="decision-count">${items.length}</span>
+          </div>
+          <div class="table-wrap">
+            <table class="files-table">
+              <thead>
+                <tr>
+                  <th class="no-sort">Name</th>
+                  <th class="no-sort">Path</th>
+                  <th class="no-sort">Size</th>
+                  <th class="no-sort">Category</th>
+                  <th class="no-sort">Source</th>
+                  <th class="no-sort">Flags</th>
+                  <th class="no-sort">Tag</th>
+                </tr>
+              </thead>
+              <tbody>`;
+
+      for (const { path, file } of items) {
+        if (file) {
+          const flags = getFlags(file);
+          html += `
+            <tr>
+              <td class="cell-name" title="${escHtml(path)}">${escHtml(file.name)}</td>
+              <td class="cell-path truncate" title="${escHtml(path)}">${escHtml(path)}</td>
+              <td class="cell-muted">${formatSize(file.size_bytes)}</td>
+              <td class="cell-muted">${CATEGORY_ICONS[file.category]||'📁'} ${escHtml(file.category||'Other')}</td>
+              <td class="cell-muted">${escHtml(file.source)}</td>
+              <td><div class="badges">${renderBadges(flags)}</div></td>
+              <td>${renderTagSelect(path)}</td>
+            </tr>`;
+        } else {
+          // File was tagged but is no longer in the scan results
+          html += `
+            <tr>
+              <td class="cell-name" colspan="5" title="${escHtml(path)}">${escHtml(path)}</td>
+              <td colspan="1"><span class="badge badge-old">⚠ Not found</span></td>
+              <td>${renderTagSelect(path)}</td>
+            </tr>`;
+        }
+      }
+
+      html += `</tbody></table></div></div>`;
+    }
+
+    container.innerHTML = html;
+  }
+
+  // =========================================================
+  // CSV Export
+  // =========================================================
+
+  /**
+   * Export all tagged files as a CSV file and trigger a browser download.
+   * The CSV is a reference list only — no files are affected.
+   *
+   * Columns: Name, Path, Size (bytes), Size (human), Category, Source,
+   *          Flags, Tag, Date Modified, Date Created, Date Last Opened
+   */
+  function exportCSV() {
+    let tags = {};
+    try { tags = JSON.parse(localStorage.getItem('file-tags') || '{}'); } catch {}
+
+    const fileMap = {};
+    window.scanData.forEach(f => { fileMap[f.path] = f; });
+
+    const headers = [
+      'Name', 'Path', 'Size (bytes)', 'Size', 'Category', 'Source',
+      'Flags', 'Tag', 'Date Modified', 'Date Created', 'Date Last Opened'
+    ];
+
+    const rows = [headers];
+    for (const [path, tag] of Object.entries(tags)) {
+      const f = fileMap[path];
+      if (f) {
+        const flags = getFlags(f).join('; ');
+        rows.push([
+          f.name,
+          f.path,
+          f.size_bytes,
+          formatSize(f.size_bytes),
+          f.category || 'Other',
+          f.source,
+          flags,
+          tag,
+          f.modified || '',
+          f.created || '',
+          f.last_opened || '',
+        ]);
+      } else {
+        // Tagged but not in scan — include as "not found"
+        rows.push([path, path, '', '', '', '', '', tag, '', '', '']);
+      }
+    }
+
+    if (rows.length <= 1) {
+      alert('No tagged files to export. Tag some files first using the dropdown in any row.');
+      return;
+    }
+
+    const csv = rows.map(row =>
+      row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(',')
+    ).join('\r\n');
+
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `file-decisions-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  // =========================================================
+  // Formatting Utilities
+  // =========================================================
+
+  /**
+   * Format a byte count as a human-readable size string.
+   * Examples: 512 → "512 B", 1536 → "1.5 KB", 2097152 → "2.0 MB"
+   *
+   * @param {number} bytes - Size in bytes.
+   * @returns {string} Formatted size string.
+   */
+  function formatSize(bytes) {
+    if (bytes === 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    const value = bytes / Math.pow(1024, i);
+    return (i === 0 ? value : value.toFixed(1)) + ' ' + units[i];
+  }
+
+  /**
+   * Format an ISO date string as "DD Mon YYYY" for display.
+   * Returns "Never" if the value is null, undefined, or empty.
+   *
+   * @param {string|null} isoString - ISO 8601 date string.
+   * @returns {string} Formatted date or "Never".
+   */
+  function formatDate(isoString) {
+    if (!isoString) return 'Never';
+    try {
+      const d = new Date(isoString);
+      if (isNaN(d.getTime())) return 'Never';
+      return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    } catch {
+      return 'Never';
+    }
+  }
+
+  /**
+   * Escape a string for safe insertion into HTML.
+   * Prevents XSS from filenames that contain HTML special characters.
+   *
+   * @param {string} str - Raw string.
+   * @returns {string} HTML-escaped string.
+   */
+  function escHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // =========================================================
+  // Scroll Navigation
+  // =========================================================
+
+  /**
+   * Scroll smoothly to the very top of the page.
+   * Also triggered by the floating ▲ button.
+   */
+  function scrollToTop() {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  /**
+   * Scroll smoothly to the very bottom of the page.
+   * Also triggered by the floating ▼ button.
+   */
+  function scrollToBottom() {
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+  }
+
+  /**
+   * Scroll up by one viewport height (Page Up equivalent).
+   * Also triggered by the floating ↑ button and the PageUp key.
+   */
+  function scrollPageUp() {
+    window.scrollBy({ top: -window.innerHeight * 0.85, behavior: 'smooth' });
+  }
+
+  /**
+   * Scroll down by one viewport height (Page Down equivalent).
+   * Also triggered by the floating ↓ button and the PageDown key.
+   */
+  function scrollPageDown() {
+    window.scrollBy({ top: window.innerHeight * 0.85, behavior: 'smooth' });
+  }
+
+  /**
+   * Show the scroll-to-top button once the user has scrolled down enough
+   * that it makes sense (300px threshold).
+   */
+  function handleScrollVisibility() {
+    const btn = document.getElementById('scroll-top-btn');
+    if (btn) btn.classList.toggle('visible', window.scrollY > 300);
+  }
+
+  /**
+   * Keyboard handler for scroll shortcuts.
+   * PageUp / PageDown scroll by viewport height.
+   * Home / End scroll to top / bottom.
+   * These keys are only intercepted when focus is NOT inside an input/select/textarea,
+   * so normal form interaction is unaffected.
+   *
+   * @param {KeyboardEvent} e
+   */
+  function handleScrollKeys(e) {
+    // Don't intercept when user is typing in a form element
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+    switch (e.key) {
+      case 'PageUp':
+        e.preventDefault();
+        scrollPageUp();
+        break;
+      case 'PageDown':
+        e.preventDefault();
+        scrollPageDown();
+        break;
+      case 'Home':
+        e.preventDefault();
+        scrollToTop();
+        break;
+      case 'End':
+        e.preventDefault();
+        scrollToBottom();
+        break;
+    }
+  }
+
+  // Wire up scroll event listeners
+  window.addEventListener('scroll', handleScrollVisibility, { passive: true });
+  document.addEventListener('keydown', handleScrollKeys);
+
+  // =========================================================
+  // Delete Files — Modal Handling and Logic
+  // =========================================================
+
+  // State for the delete confirmation modal
+  let deletePendingFiles = []; // array of { path, name, size_bytes } for files to be deleted
+  let deletePendingPathMap = {}; // quick lookup: path -> file object
+
+  /**
+   * Open the delete confirmation modal and populate it with files
+   * that are tagged as "delete".
+   * Shows a detailed list of filenames and sizes before proceeding.
+   */
+  function deleteTaggedFiles() {
+    // Read all tags from localStorage
+    let tags = {};
+    try { tags = JSON.parse(localStorage.getItem('file-tags') || '{}'); } catch {}
+
+    // Build lookup from scan data
+    const allFiles = window.scanData || [];
+    const fileMap = {};
+    allFiles.forEach(f => { fileMap[f.path] = f; });
+
+    // Gather all files tagged for deletion
+    deletePendingFiles = [];
+    deletePendingPathMap = {};
+
+    for (const [path, tag] of Object.entries(tags)) {
+      if (tag === 'delete') {
+        const file = fileMap[path];
+        if (file) {
+          deletePendingFiles.push({
+            path: path,
+            name: file.name,
+            size_bytes: file.size_bytes,
+          });
+          deletePendingPathMap[path] = file;
+        }
+      }
+    }
+
+    if (deletePendingFiles.length === 0) {
+      alert('No files are currently tagged for deletion.\n\nGo to the "Decisions" tab, find a file tagged "🗑 Delete", and then click this button.');
+      return;
+    }
+
+    // Sort by size descending for the list
+    deletePendingFiles.sort((a, b) => b.size_bytes - a.size_bytes);
+
+    // Populate the modal
+    const fileListEl = document.getElementById('delete-modal-file-list');
+    fileListEl.innerHTML = deletePendingFiles.map(f => {
+      const path = f.path;
+      const shortPath = path.length > 70 ? '…' + path.slice(-67) : path;
+      return `
+        <div class="modal-file-item" role="listitem">
+          <div class="modal-file-name" title="${escHtml(path)}">${escHtml(f.name)}</div>
+          <div class="modal-file-meta">${formatSize(f.size_bytes)}</div>
+          <div class="modal-file-path" title="${escHtml(path)}">${escHtml(shortPath)}</div>
+        </div>`;
+    }).join('');
+
+    // Update total size
+    const totalBytes = deletePendingFiles.reduce((s, f) => s + f.size_bytes, 0);
+    document.getElementById('delete-modal-total').innerHTML =
+      `Total: <strong>${formatSize(totalBytes)}</strong> in <strong>${deletePendingFiles.length}</strong> file${deletePendingFiles.length !== 1 ? 's' : ''}`;
+
+    // Show the modal
+    document.getElementById('delete-modal').classList.remove('hidden');
+    document.getElementById('delete-modal-confirm-btn').disabled = false;
+  }
+
+  /**
+   * Close the delete confirmation modal without deleting.
+   */
+  function closeDeleteModal() {
+    document.getElementById('delete-modal').classList.add('hidden');
+    document.getElementById('delete-modal-file-list').innerHTML = '';
+    document.getElementById('delete-modal-total').innerHTML = '';
+    deletePendingFiles = [];
+    deletePendingPathMap = {};
+  }
+
+  /**
+   * Confirm and execute deletion of all pending files.
+   * Sends POST /delete to server, handles response, shows results modal,
+   * removes deleted files' tags, and refreshes the scan.
+   *
+   * Progress is shown in the Delete Permanently button as "Deleting X of Y..."
+   */
+  async function confirmDelete() {
+    if (!deletePendingFiles.length) {
+      closeDeleteModal();
+      return;
+    }
+
+    const btn = document.getElementById('delete-modal-confirm-btn');
+    const total = deletePendingFiles.length;
+    btn.disabled = true;
+
+    // Show progress: "Deleting 0 of 5..."
+    let deletedCount = 0;
+    const updateProgress = (current, total, result) => {
+      btn.textContent = `Deleting... ${current}/${total}`;
+      if (result && result.success) {
+        deletedCount++;
+        updateStatsBar(window.scanData);
+      }
+    };
+
+    const paths = deletePendingFiles.map(f => f.path);
+
+    try {
+      const res = await fetch('/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: paths }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      // Show progress as complete
+      updateProgress(total, total, null);
+      // Small delay to let user see progress reached 100%
+      await new Promise(r => setTimeout(r, 400));
+      showDeletionResults(data);
+
+    } catch (err) {
+      alert('Deletion failed: ' + err.message + '\n\nCheck that the server is running (./start.sh)');
+      closeDeleteModal();
+      btn.disabled = false;
+      btn.textContent = '🗑 Delete Permanently';
+    }
+  }
+
+  /**
+   * Show the deletion results modal.
+   * Displays which files were successfully deleted vs failed,
+   * and total bytes freed.
+   *
+   * @param {Object} data - Response from POST /delete
+   */
+  function showDeletionResults(data) {
+    const results = data.results || [];
+    const deletedCount = data.deleted || 0;
+    const failedCount = data.failed || 0;
+
+    // Build the results list
+    const listEl = document.getElementById('results-modal-list');
+    listEl.innerHTML = results.map(r => {
+      const icon = r.success ? '✅' : '❌';
+      const shortPath = r.path.length > 65 ? '…' + r.path.slice(-62) : r.path;
+      const errorHtml = r.error ? `<div class="result-error">⚠ ${escHtml(r.error)}</div>` : '';
+      return `
+        <div class="result-item" role="listitem">
+          <span class="result-icon">${icon}</span>
+          <span class="result-name" title="${escHtml(r.path)}">${escHtml(r.name)}</span>
+          <span class="result-size">${r.size_bytes ? formatSize(r.size_bytes) : '—'}</span>
+          ${errorHtml}
+        </div>`;
+    }).join('');
+
+    // Summary banner
+    const summaryEl = document.getElementById('results-modal-summary');
+    if (failedCount === 0) {
+      summaryEl.className = 'modal-summary all-ok';
+      summaryEl.innerHTML = `✅ <strong>Success!</strong> ${deletedCount} file${deletedCount !== 1 ? 's' : ''} deleted. ${formatSize(data.total_bytes_freed || 0)} freed.`;
+    } else {
+      summaryEl.className = 'modal-summary has-errors';
+      summaryEl.innerHTML = `⚠ ${deletedCount} deleted, ${failedCount} failed. Check details below.`;
+    }
+
+    // Update modal title icon
+    const iconEl = document.getElementById('results-modal-icon');
+    iconEl.textContent = failedCount > 0 ? '⚠️' : '✅';
+
+    // Show the modal
+    document.getElementById('results-modal').classList.remove('hidden');
+
+    // Show a status message about the operation
+    const statusEl = document.createElement('div');
+    statusEl.className = 'modal-summary all-ok';
+    statusEl.style.marginTop = '1rem';
+    statusEl.style.marginBottom = '0.75rem';
+    statusEl.style.textAlign = 'center';
+    statusEl.style.fontSize = '0.87rem';
+    if (failedCount === 0) {
+      statusEl.innerHTML = `✅ <strong>${deletedCount} file${deletedCount !== 1 ? 's' : ''} deleted successfully!</strong>`;
+    } else {
+      statusEl.innerHTML = `⚠️ ${deletedCount} deleted, ${failedCount} failed. Details below.`;
+      statusEl.className = 'modal-summary has-errors';
+    }
+    listEl.parentElement.insertBefore(statusEl, listEl);
+
+    // Remove tags for successfully deleted files from localStorage
+    const deletedPaths = new Set(results.filter(r => r.success).map(r => r.path));
+    removeTags(deletedPaths);
+
+    // Refresh the scan so UI updates
+    refreshScan();
+  }
+
+  /**
+   * Close the results modal and clean up state.
+   */
+  function closeResultsModal() {
+    document.getElementById('results-modal').classList.add('hidden');
+    document.getElementById('results-modal-list').innerHTML = '';
+    document.getElementById('delete-modal-file-list').innerHTML = '';
+    deletePendingFiles = [];
+    deletePendingPathMap = {};
+  }
+
+  /**
+   * Remove tags for specific paths from localStorage.
+   *
+   * @param {Set} paths - Set of absolute file paths whose tags should be removed.
+   */
+  function removeTags(paths) {
+    try {
+      const tags = JSON.parse(localStorage.getItem('file-tags') || '{}');
+      for (const path of paths) {
+        delete tags[path];
+      }
+      localStorage.setItem('file-tags', JSON.stringify(tags));
+    } catch (e) {
+      console.error('Failed to remove tags:', e);
+    }
+    // Update stats bar
+    updateStatsBar(window.scanData);
+  }
+
+  /**
+   * Close modals on Escape key press.
+   *
+   * @param {KeyboardEvent} e
+   */
+  function handleModalKey(e) {
+    if (e.key === 'Escape') closeDeleteModal();
+  }
+
+  // =========================================================
+  // Initialisation
+  // =========================================================
+
+  // Apply the saved theme immediately on load (before first paint)
+  applyTheme();
+
+  // Start the initial scan when the page loads
+  refreshScan();
+</script>
+</body>
+</html>
